@@ -2,6 +2,7 @@
 using System;
 using System.IO;
 using Unity.Collections;
+using Unity.Mathematics;
 using UnityEngine;
 
 namespace GaussianSplatting.Runtime
@@ -38,6 +39,45 @@ namespace GaussianSplatting.Runtime
         }
 
         static NativeArray<uint> Allocate(int length) => new(length, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+
+        public void Downsample(int targetCount)
+        {
+            if (targetCount <= 0 || targetCount >= count) return;
+            float stride = (float)count / targetCount;
+            NativeArray<uint> newPos = Allocate(targetCount * 3);
+            NativeArray<uint> newGeom = Allocate(targetCount * 3);
+            NativeArray<uint> newCol = Allocate(targetCount);
+            int shWordsPerSplat = shCoefficients == 0 ? 0 : (GaussianUtils.GetSHDataSize(shCoefficients) / 4);
+            NativeArray<uint> newSh = Allocate(shCoefficients == 0 ? 1 : targetCount * shWordsPerSplat);
+            if (shCoefficients == 0) newSh[0] = 0;
+
+            for (int dst = 0; dst < targetCount; dst++)
+            {
+                int src = math.min((int)(dst * stride), count - 1);
+                newPos[dst * 3 + 0] = positions[src * 3 + 0];
+                newPos[dst * 3 + 1] = positions[src * 3 + 1];
+                newPos[dst * 3 + 2] = positions[src * 3 + 2];
+                newGeom[dst * 3 + 0] = geometry[src * 3 + 0];
+                newGeom[dst * 3 + 1] = geometry[src * 3 + 1];
+                newGeom[dst * 3 + 2] = geometry[src * 3 + 2];
+                newCol[dst] = colors[src];
+                for (int w = 0; w < shWordsPerSplat; w++)
+                {
+                    newSh[dst * shWordsPerSplat + w] = sh[src * shWordsPerSplat + w];
+                }
+            }
+
+            positions.Dispose();
+            geometry.Dispose();
+            colors.Dispose();
+            sh.Dispose();
+
+            positions = newPos;
+            geometry = newGeom;
+            colors = newCol;
+            sh = newSh;
+            count = targetCount;
+        }
 
         public void Dispose()
         {

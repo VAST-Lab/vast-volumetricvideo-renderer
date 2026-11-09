@@ -612,6 +612,8 @@ namespace GaussianSplatting.Runtime
         public float m_OpacityScale = 1.0f;
         [Range(0, 3)] [Tooltip("Spherical Harmonics order to use")]
         public int m_SHOrder = 3;
+        [Tooltip("0 = no limit. Dynamically downsamples splats on load if count exceeds this value.")]
+        public int m_MaxSplats = 0;
 
         static GraphicsBuffer s_DummyIndexBuffer;
 
@@ -823,6 +825,15 @@ namespace GaussianSplatting.Runtime
             m_PrevSourceType = GaussianSplatSourceType.ExternalStreamOr4D;
             loadError = null;
             EnsureRegistered();
+        }
+
+        public static int GetMaxSafeWebSplats()
+        {
+            long maxBufferBytes = SystemInfo.maxGraphicsBufferSize;
+#if UNITY_WEBGL && !UNITY_EDITOR
+			maxBufferBytes = Math.Min(maxBufferBytes, 134217728L);
+#endif
+            return (int)(maxBufferBytes / 28L);
         }
 
         public void AllocateDynamicBuffers(int maxSplatCount, int maxSHDegree)
@@ -1104,6 +1115,10 @@ namespace GaussianSplatting.Runtime
                 using var data = m_LoadOperation.TakeData();
                 if (data != null)
                 {
+                    if (m_MaxSplats > 0 && data.count > m_MaxSplats)
+                    {
+                        data.Downsample(m_MaxSplats);
+                    }
                     CreateResources(data);
 #if UNITY_EDITOR
                     UnityEditor.SceneView.RepaintAll();

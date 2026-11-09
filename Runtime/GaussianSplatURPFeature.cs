@@ -177,7 +177,9 @@ namespace GaussianSplatting.Runtime
                 m_Pass.Reset(cameraData.camera);
                 return;
             }
-
+#if UNITY_WEBGL && !UNITY_EDITOR
+            cameraData.camera.allowMSAA = false;
+#endif
             m_HasCamera = true;
         }
 
