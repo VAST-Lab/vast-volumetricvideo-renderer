@@ -200,6 +200,32 @@ namespace GaussianSplatting.Editor
             return $"{folder}/{baseName}{ext}";
         }
 
+        public static string TryFindSiblingHybridMetadata(string plyPath)
+        {
+            if (string.IsNullOrWhiteSpace(plyPath))
+                return "";
+
+            string full = ResolveProjectOrAbsolutePath(plyPath);
+            string dir = Path.GetDirectoryName(full);
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+                return "";
+
+            string stem = Path.GetFileNameWithoutExtension(full);
+            string[] candidates =
+            {
+                Path.Combine(dir, "hybrid_metadata.json"),
+                Path.Combine(dir, $"{stem}_hybrid_metadata.json"),
+                Path.Combine(dir, $"{stem}.hybrid_metadata.json"),
+            };
+
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                if (File.Exists(candidates[i]))
+                    return ToProjectRelativeOrAbsolute(candidates[i]);
+            }
+            return "";
+        }
+
         /// <summary>
         /// Runs optimize_gallery_splat.py, imports/refreshes the output asset, and wires GaussianSplatRenderer.
         /// </summary>
@@ -210,7 +236,25 @@ namespace GaussianSplatting.Editor
             out string outputFullPath,
             out string errorMessage)
         {
+            return RunOptimizationAndAssign(
+                settings,
+                renderer,
+                optimizerComponent,
+                out outputFullPath,
+                out _,
+                out errorMessage);
+        }
+
+        public static bool RunOptimizationAndAssign(
+            GaussianSplatOptimizationSettings settings,
+            GaussianSplatRenderer renderer,
+            GaussianSplatOptimizer optimizerComponent,
+            out string outputFullPath,
+            out Matrix4x4 unityFromSource,
+            out string errorMessage)
+        {
             outputFullPath = null;
+            unityFromSource = Matrix4x4.identity;
             errorMessage = null;
 
             string inputFull = ResolveProjectOrAbsolutePath(settings.sourcePlyPath);
@@ -247,6 +291,7 @@ namespace GaussianSplatting.Editor
                 _ => "off"
             };
 
+            string transformJsonTemp = Path.Combine(Path.GetTempPath(), $"gs_transform_{Guid.NewGuid():N}.json");
             var inv = CultureInfo.InvariantCulture;
             var args = new StringBuilder();
             args.Append($"\"{inputFull}\" ");
@@ -260,10 +305,12 @@ namespace GaussianSplatting.Editor
             args.Append($"--outlier-margin {settings.outlierMargin.ToString("G", inv)} ");
             args.Append($"--zstd-level {Mathf.Clamp(settings.zstdLevel, 1, 19)} ");
             args.Append($"--yaw-deg {settings.buildingYawDeg.ToString("G", inv)} ");
+            args.Append($"--save-transform-json \"{transformJsonTemp}\" ");
             if (!settings.alignFloorToZero) args.Append("--no-floor-align ");
             if (!settings.levelFloorTilt) args.Append("--no-level-tilt ");
             if (!settings.alignWallsToAxes) args.Append("--no-wall-align ");
 
+            bool hasParsedTransform = false;
             EditorUtility.DisplayProgressBar("Optimizing Gaussian Splat", $"Running optimize_gallery_splat.py on {Path.GetFileName(inputFull)}...", 0.35f);
             try
             {
@@ -273,10 +320,20 @@ namespace GaussianSplatting.Editor
                     return false;
                 }
                 Debug.Log($"[GaussianSplatOptimizer] Optimization finished:\n{stdout}");
+
+                if (File.Exists(transformJsonTemp))
+                {
+                    string transformJson = File.ReadAllText(transformJsonTemp);
+                    hasParsedTransform = GaussianSplatArtworkManifest.TryParseUnityFromSourceJson(transformJson, out unityFromSource);
+                }
             }
             finally
             {
                 EditorUtility.ClearProgressBar();
+                if (File.Exists(transformJsonTemp))
+                {
+                    try { File.Delete(transformJsonTemp); } catch { }
+                }
             }
 
             // Refresh Unity AssetDatabase and assign to GaussianSplatRenderer
@@ -336,6 +393,12 @@ namespace GaussianSplatting.Editor
 
                 EditorUtility.SetDirty(renderer);
                 renderer.Reload();
+
+                if (hasParsedTransform && renderer.TryGetComponent<GaussianSplatArtworkBuilder>(out var artworkBuilder))
+                {
+                    artworkBuilder.SetUnityFromSource(unityFromSource);
+                    EditorUtility.SetDirty(artworkBuilder);
+                }
             }
 
             if (optimizerComponent != null)
@@ -344,6 +407,11 @@ namespace GaussianSplatting.Editor
                 optimizerComponent.m_LastOutputPath = outRelAssetPath;
                 optimizerComponent.m_LastOutputBytes = File.Exists(outputFullPath) ? new FileInfo(outputFullPath).Length : 0;
                 optimizerComponent.m_LastGeneratedUtc = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'");
+                if (hasParsedTransform)
+                {
+                    optimizerComponent.m_LastUnityFromSource = unityFromSource;
+                    optimizerComponent.m_HasUnityFromSource = true;
+                }
                 EditorUtility.SetDirty(optimizerComponent);
             }
 

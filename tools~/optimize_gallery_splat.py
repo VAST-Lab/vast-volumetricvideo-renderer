@@ -430,7 +430,11 @@ def apply_orthogonal_transform(cloud: SplatCloud, M: np.ndarray, translation: np
 # Floor Detection & Leveling (in Unity Y-Up space)
 # ---------------------------------------------------------------------------
 
-def detect_and_level_floor(cloud: SplatCloud, level_tilt: bool = True) -> dict:
+def detect_and_level_floor(
+    cloud: SplatCloud,
+    level_tilt: bool = True,
+    return_transform: bool = False,
+) -> dict | tuple[dict, np.ndarray, np.ndarray]:
     """
     Detect the dominant flat floor plane in Unity Y-Up coordinates via histogram + RANSAC,
     optionally remove small floor tilt (< 5 deg), and shift Y so the floor sits cleanly at Y = 0.
@@ -511,6 +515,8 @@ def detect_and_level_floor(cloud: SplatCloud, level_tilt: bool = True) -> dict:
 
     # Level tilt if requested and tilt is modest (< 8 deg)
     tilt_applied = 0.0
+    R_level = np.eye(3, dtype=np.float64)
+    t_floor = np.zeros(3, dtype=np.float64)
     if level_tilt and 0.02 < tilt_deg < 8.0:
         up = np.array([0.0, 1.0, 0.0], dtype=np.float64)
         axis = np.cross(normal, up)
@@ -534,26 +540,32 @@ def detect_and_level_floor(cloud: SplatCloud, level_tilt: bool = True) -> dict:
             leveled_pivot = R_level @ pivot
             shift = np.array([0.0, -leveled_pivot[1], 0.0], dtype=np.float64)
             apply_orthogonal_transform(cloud, R_level, shift)
+            t_floor = shift
             tilt_applied = tilt_deg
             floor_y_final = float(leveled_pivot[1])
         else:
             cloud.pos[:, 1] -= np.float32(c)
+            t_floor = np.array([0.0, -float(np.float32(c)), 0.0], dtype=np.float64)
             floor_y_final = c
     else:
         floor_y_med = float(np.median(inlier_pts[:, 1]))
         cloud.pos[:, 1] -= np.float32(floor_y_med)
+        t_floor = np.array([0.0, -float(np.float32(floor_y_med)), 0.0], dtype=np.float64)
         floor_y_final = floor_y_med
 
     print(
         f"[floor] rough_y={floor_y_rough:.3f}m, plane_y0={floor_y_final:.3f}m, "
         f"tilt={tilt_deg:.3f}deg (leveled={tilt_applied:.3f}deg), inliers={best_count:,}"
     )
-    return {
+    info = {
         "floor_y_before_shift": floor_y_final,
         "floor_tilt_deg": tilt_deg,
         "tilt_leveled_deg": tilt_applied,
         "floor_inliers": best_count,
     }
+    if return_transform:
+        return info, R_level, t_floor
+    return info
 
 
 def _rotation_y_matrix(yaw_deg: float) -> np.ndarray:
@@ -571,7 +583,12 @@ def _rotation_y_matrix(yaw_deg: float) -> np.ndarray:
     )
 
 
-def detect_and_align_walls_xz(cloud: SplatCloud, manual_yaw_deg: float = 0.0, auto_align: bool = True) -> dict:
+def detect_and_align_walls_xz(
+    cloud: SplatCloud,
+    manual_yaw_deg: float = 0.0,
+    auto_align: bool = True,
+    return_transform: bool = False,
+) -> dict | tuple[dict, np.ndarray]:
     """
     Detect the dominant Manhattan wall orientation in the XZ plane (y in [0.3, 2.2]) and rotate
     the entire building around Y so major walls align cleanly with Unity's X and Z axes.
@@ -635,6 +652,7 @@ def detect_and_align_walls_xz(cloud: SplatCloud, manual_yaw_deg: float = 0.0, au
             auto_yaw_deg = best_deg
 
     total_yaw_deg = auto_yaw_deg + float(manual_yaw_deg)
+    R_y = np.eye(3, dtype=np.float64)
     if abs(total_yaw_deg) > 1e-3:
         R_y = _rotation_y_matrix(total_yaw_deg)
         apply_orthogonal_transform(cloud, R_y, np.zeros(3, dtype=np.float64))
@@ -642,10 +660,34 @@ def detect_and_align_walls_xz(cloud: SplatCloud, manual_yaw_deg: float = 0.0, au
     print(
         f"[align_xz] auto_yaw={auto_yaw_deg:+.2f}deg, manual_yaw={manual_yaw_deg:+.2f}deg -> total_yaw={total_yaw_deg:+.2f}deg"
     )
-    return {
+    info = {
         "auto_wall_yaw_deg": round(auto_yaw_deg, 3),
         "manual_yaw_deg": round(float(manual_yaw_deg), 3),
         "total_yaw_deg": round(total_yaw_deg, 3),
+    }
+    if return_transform:
+        return info, R_y
+    return info
+
+
+def compute_unity_from_source(
+    M_coord: np.ndarray,
+    R_level: np.ndarray,
+    t_floor: np.ndarray,
+    R_y: np.ndarray,
+) -> dict:
+    """Compute exact composite affine transform p_unity = A @ p_source + b."""
+    A = np.asarray(R_y, dtype=np.float64) @ np.asarray(R_level, dtype=np.float64) @ np.asarray(M_coord, dtype=np.float64)
+    b = np.asarray(R_y, dtype=np.float64) @ np.asarray(t_floor, dtype=np.float64)
+    M4 = np.eye(4, dtype=np.float64)
+    M4[:3, :3] = A
+    M4[:3, 3] = b
+    return {
+        "A_3x3": A.tolist(),
+        "b_3": b.tolist(),
+        "matrix_4x4": M4.tolist(),
+        "matrix_4x4_flat_row_major": M4.ravel().tolist(),
+        "det": float(np.linalg.det(A)),
     }
 
 
@@ -1030,6 +1072,7 @@ def main() -> None:
     parser.add_argument("--presets", nargs="+", choices=["webgpu", "desktop"], default=["webgpu", "desktop"])
     parser.add_argument("--zstd-level", type=int, default=9, help="Zstd compression level (1-19)")
     parser.add_argument("--save-aligned-npz", default=None, help="Optional path to save aligned cleaned positions+opacity .npz")
+    parser.add_argument("--save-transform-json", default=None, help="Optional path to save unity_from_source transform JSON")
     args = parser.parse_args()
 
     if not args.out_file and not args.out_dir:
@@ -1046,14 +1089,26 @@ def main() -> None:
         print(f"[coord] applied '{args.coord}' -> Unity LH Y-Up in {time.perf_counter() - t0:.2f}s")
 
     floor_info = {}
+    R_level = np.eye(3, dtype=np.float64)
+    t_floor = np.zeros(3, dtype=np.float64)
     if not args.no_floor_align:
-        floor_info = detect_and_level_floor(cloud, level_tilt=not args.no_level_tilt)
+        floor_info, R_level, t_floor = detect_and_level_floor(
+            cloud, level_tilt=not args.no_level_tilt, return_transform=True
+        )
 
-    yaw_info = detect_and_align_walls_xz(
+    yaw_info, R_y = detect_and_align_walls_xz(
         cloud,
         manual_yaw_deg=args.yaw_deg,
         auto_align=not args.no_wall_align,
+        return_transform=True,
     )
+
+    unity_from_source = compute_unity_from_source(M, R_level, t_floor, R_y)
+    if args.save_transform_json:
+        os.makedirs(os.path.dirname(os.path.abspath(args.save_transform_json)), exist_ok=True)
+        with open(args.save_transform_json, "w", encoding="utf-8") as f:
+            json.dump({"unity_from_source": unity_from_source}, f, indent=2)
+        print(f"[transform] saved unity_from_source to {args.save_transform_json}")
 
     if args.save_aligned_npz:
         op = 1.0 / (1.0 + np.exp(-np.clip(cloud.opacity_logit, -20.0, 20.0)))
@@ -1066,7 +1121,15 @@ def main() -> None:
         )
         print(f"[cache] saved aligned point cache to {args.save_aligned_npz}")
 
-    summary = {"source": args.input_ply, "coord": args.coord, "cleanup_mode": args.cleanup_mode, "floor": floor_info, "yaw": yaw_info, "outputs": {}}
+    summary = {
+        "source": args.input_ply,
+        "coord": args.coord,
+        "cleanup_mode": args.cleanup_mode,
+        "floor": floor_info,
+        "yaw": yaw_info,
+        "unity_from_source": unity_from_source,
+        "outputs": {},
+    }
 
     if args.out_file:
         pruned, pstats = cleanup_and_prune(

@@ -116,6 +116,19 @@ namespace GaussianSplatting.Runtime
         [Tooltip("2D occupancy grid cell size in meters.")]
         public float gridCellSize = 0.08f;
 
+        [Header("Hybrid Baked Artworks (Optional)")]
+        [Tooltip("Automatically import and align baked artwork meshes/textures from sibling hybrid_metadata.json.")]
+        public bool importHybridArtworks = true;
+
+        [Tooltip("Path to vast_hybrid_artworks hybrid_metadata.json (auto-detected next to pruned .ply when available).")]
+        public string hybridMetadataPath = "";
+
+        [Tooltip("Opaque URP material mode for baked artwork boxes (ZWrite On, Geometry queue).")]
+        public GaussianSplatArtworkMaterialMode artworkMaterialMode = GaussianSplatArtworkMaterialMode.UrpUnlit;
+
+        [Tooltip("Persist imported PNG textures, procedural meshes, and materials as Unity assets under Assets/.")]
+        public bool saveArtworkAssetsInProject = true;
+
         public void ApplyPreset(GaussianSplatOptimizationPreset newPreset)
         {
             preset = newPreset;

@@ -76,6 +76,8 @@ namespace GaussianSplatting.Editor
             EditorGUILayout.Space(6);
             DrawColliderSection();
             EditorGUILayout.Space(6);
+            DrawHybridArtworksSection();
+            EditorGUILayout.Space(6);
             DrawPythonRunnerSection();
 
             EditorGUILayout.EndScrollView();
@@ -88,7 +90,13 @@ namespace GaussianSplatting.Editor
         {
             GUILayout.Label("1. Source PLY File", EditorStyles.boldLabel);
             EditorGUILayout.BeginHorizontal();
-            m_Settings.sourcePlyPath = EditorGUILayout.TextField("PLY Path", m_Settings.sourcePlyPath);
+            EditorGUI.BeginChangeCheck();
+            string typedPath = EditorGUILayout.TextField("PLY Path", m_Settings.sourcePlyPath);
+            if (EditorGUI.EndChangeCheck())
+            {
+                m_Settings.sourcePlyPath = typedPath;
+                AutoDetectSiblingHybridMetadata(clearIfMissing: false);
+            }
             if (GUILayout.Button("Browse...", GUILayout.Width(80)))
             {
                 string defaultDir = GaussianSplatPythonRunner.GetDefaultTestDataFolder();
@@ -101,6 +109,7 @@ namespace GaussianSplatting.Editor
                 if (!string.IsNullOrEmpty(picked))
                 {
                     m_Settings.sourcePlyPath = GaussianSplatPythonRunner.ToProjectRelativeOrAbsolute(picked);
+                    AutoDetectSiblingHybridMetadata(clearIfMissing: true);
                     GUI.FocusControl(null);
                 }
             }
@@ -269,6 +278,91 @@ namespace GaussianSplatting.Editor
             m_AddMetaversePlayerInNewScene = EditorGUILayout.Toggle("Include Player Package (New Scene)", m_AddMetaversePlayerInNewScene);
         }
 
+        void AutoDetectSiblingHybridMetadata(bool clearIfMissing)
+        {
+            string found = GaussianSplatPythonRunner.TryFindSiblingHybridMetadata(m_Settings.sourcePlyPath);
+            if (!string.IsNullOrEmpty(found))
+            {
+                m_Settings.hybridMetadataPath = found;
+                m_Settings.importHybridArtworks = true;
+                string full = GaussianSplatPythonRunner.ResolveProjectOrAbsolutePath(found);
+                if (File.Exists(full))
+                {
+                    var manifest = GaussianSplatArtworkManifest.FromJson(File.ReadAllText(full));
+                    if (manifest != null)
+                        m_Settings.coordinateSystem = manifest.GetSourceCoordinateSystem();
+                }
+            }
+            else if (clearIfMissing)
+            {
+                m_Settings.hybridMetadataPath = "";
+            }
+        }
+
+        void DrawHybridArtworksSection()
+        {
+            GUILayout.Label("6. Hybrid Baked Artworks (Optional)", EditorStyles.boldLabel);
+            m_Settings.importHybridArtworks = EditorGUILayout.Toggle(
+                new GUIContent("Import Hybrid Artworks", "Automatically builds reflection-safe planar artwork boxes and textures from hybrid_metadata.json."),
+                m_Settings.importHybridArtworks);
+
+            if (!m_Settings.importHybridArtworks)
+                return;
+
+            EditorGUI.indentLevel++;
+            EditorGUILayout.BeginHorizontal();
+            m_Settings.hybridMetadataPath = EditorGUILayout.TextField(
+                new GUIContent("Metadata JSON", "Path to vast_hybrid_artworks hybrid_metadata.json."),
+                m_Settings.hybridMetadataPath);
+            if (GUILayout.Button("Browse...", GUILayout.Width(72)))
+            {
+                string startDir = Application.dataPath;
+                if (!string.IsNullOrWhiteSpace(m_Settings.hybridMetadataPath))
+                {
+                    string existing = GaussianSplatPythonRunner.ResolveProjectOrAbsolutePath(m_Settings.hybridMetadataPath);
+                    if (File.Exists(existing)) startDir = Path.GetDirectoryName(existing);
+                }
+                else if (!string.IsNullOrWhiteSpace(m_Settings.sourcePlyPath))
+                {
+                    string plyFull = GaussianSplatPythonRunner.ResolveProjectOrAbsolutePath(m_Settings.sourcePlyPath);
+                    if (File.Exists(plyFull)) startDir = Path.GetDirectoryName(plyFull);
+                }
+                string picked = EditorUtility.OpenFilePanel("Select hybrid_metadata.json", startDir, "json");
+                if (!string.IsNullOrEmpty(picked))
+                {
+                    m_Settings.hybridMetadataPath = GaussianSplatPythonRunner.ToProjectRelativeOrAbsolute(picked);
+                    GUI.FocusControl(null);
+                }
+            }
+            if (GUILayout.Button("Auto", GUILayout.Width(46)))
+            {
+                AutoDetectSiblingHybridMetadata(clearIfMissing: false);
+                GUI.FocusControl(null);
+            }
+            EditorGUILayout.EndHorizontal();
+
+            if (!string.IsNullOrWhiteSpace(m_Settings.hybridMetadataPath))
+            {
+                string metaFull = GaussianSplatPythonRunner.ResolveProjectOrAbsolutePath(m_Settings.hybridMetadataPath);
+                if (!File.Exists(metaFull))
+                {
+                    EditorGUILayout.HelpBox($"Hybrid metadata JSON not found: {metaFull}", MessageType.Warning);
+                }
+                else
+                {
+                    EditorGUILayout.LabelField("Metadata", $"Ready ({Path.GetFileName(metaFull)})", EditorStyles.miniLabel);
+                }
+            }
+
+            m_Settings.artworkMaterialMode = (GaussianSplatArtworkMaterialMode)EditorGUILayout.EnumPopup(
+                new GUIContent("Artwork Material Mode", "Opaque URP material used for baked artwork boxes (ZWrite On, Geometry queue)."),
+                m_Settings.artworkMaterialMode);
+            m_Settings.saveArtworkAssetsInProject = EditorGUILayout.Toggle(
+                new GUIContent("Save Assets In Project", "Imports PNG textures (sRGB, mipmaps, trilinear) and persists meshes/materials under Assets/."),
+                m_Settings.saveArtworkAssetsInProject);
+            EditorGUI.indentLevel--;
+        }
+
         void DrawPythonRunnerSection()
         {
             bool found = GaussianSplatPythonRunner.TryResolvePythonRunner(out _, out _, out string desc);
@@ -414,6 +508,32 @@ namespace GaussianSplatting.Editor
                 else
                 {
                     spawnPos = splatGo.transform.TransformPoint(suggested);
+                }
+            }
+
+            if (m_Settings.importHybridArtworks && !string.IsNullOrWhiteSpace(m_Settings.hybridMetadataPath))
+            {
+                string metaFull = GaussianSplatPythonRunner.ResolveProjectOrAbsolutePath(m_Settings.hybridMetadataPath);
+                if (File.Exists(metaFull))
+                {
+                    var artworkBuilder = splatGo.AddComponent<GaussianSplatArtworkBuilder>();
+                    artworkBuilder.MetadataJsonPath = m_Settings.hybridMetadataPath;
+                    artworkBuilder.MaterialMode = m_Settings.artworkMaterialMode;
+                    artworkBuilder.SaveAssetsInProject = m_Settings.saveArtworkAssetsInProject;
+
+                    string baseOutFolder = (m_Settings.outputFolder ?? "Assets/GaussianSplats").Trim().Replace('\\', '/').TrimEnd('/');
+                    if (!baseOutFolder.StartsWith("Assets", StringComparison.OrdinalIgnoreCase) ||
+                        baseOutFolder.StartsWith("Assets/StreamingAssets", StringComparison.OrdinalIgnoreCase))
+                    {
+                        baseOutFolder = "Assets/GaussianSplats";
+                    }
+                    artworkBuilder.GeneratedAssetsFolder = $"{baseOutFolder}/{goName}_Artworks";
+
+                    Matrix4x4? xform = optimizer.m_HasUnityFromSource ? (Matrix4x4?)optimizer.m_LastUnityFromSource : null;
+                    if (!GaussianSplatArtworkBuilderEditor.BuildArtworksInEditor(artworkBuilder, metaFull, xform))
+                    {
+                        EditorUtility.DisplayDialog("Hybrid Artwork Import Warning", $"Splat was imported, but artwork build failed:\n{artworkBuilder.LastError}", "OK");
+                    }
                 }
             }
 

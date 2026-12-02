@@ -17,5 +17,7 @@ namespace GaussianSplatting.Runtime
         public string m_LastOutputPath;
         public long m_LastOutputBytes;
         public string m_LastGeneratedUtc;
+        public Matrix4x4 m_LastUnityFromSource = Matrix4x4.identity;
+        public bool m_HasUnityFromSource;
     }
 }

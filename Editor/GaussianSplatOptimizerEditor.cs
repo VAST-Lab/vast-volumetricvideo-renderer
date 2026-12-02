@@ -42,6 +42,12 @@ namespace GaussianSplatting.Editor
                 if (!string.IsNullOrEmpty(picked))
                 {
                     propSrc.stringValue = GaussianSplatPythonRunner.ToProjectRelativeOrAbsolute(picked);
+                    string foundMeta = GaussianSplatPythonRunner.TryFindSiblingHybridMetadata(propSrc.stringValue);
+                    if (!string.IsNullOrEmpty(foundMeta))
+                    {
+                        m_PropSettings.FindPropertyRelative("hybridMetadataPath").stringValue = foundMeta;
+                        m_PropSettings.FindPropertyRelative("importHybridArtworks").boolValue = true;
+                    }
                 }
             }
             EditorGUILayout.EndHorizontal();
@@ -120,6 +126,41 @@ namespace GaussianSplatting.Editor
                 EditorGUI.indentLevel--;
             }
 
+            EditorGUILayout.Space();
+            GUILayout.Label("Hybrid Baked Artworks", EditorStyles.boldLabel);
+            var propImportArt = m_PropSettings.FindPropertyRelative("importHybridArtworks");
+            EditorGUILayout.PropertyField(propImportArt);
+            if (propImportArt.boolValue)
+            {
+                EditorGUI.indentLevel++;
+                var propMetaPath = m_PropSettings.FindPropertyRelative("hybridMetadataPath");
+                EditorGUILayout.BeginHorizontal();
+                EditorGUILayout.PropertyField(propMetaPath, new GUIContent("Metadata JSON"));
+                if (GUILayout.Button("Browse...", GUILayout.Width(70)))
+                {
+                    string startDir = Application.dataPath;
+                    if (!string.IsNullOrWhiteSpace(propMetaPath.stringValue))
+                    {
+                        string existing = GaussianSplatPythonRunner.ResolveProjectOrAbsolutePath(propMetaPath.stringValue);
+                        if (File.Exists(existing)) startDir = Path.GetDirectoryName(existing);
+                    }
+                    string picked = EditorUtility.OpenFilePanel("Select hybrid_metadata.json", startDir, "json");
+                    if (!string.IsNullOrEmpty(picked))
+                        propMetaPath.stringValue = GaussianSplatPythonRunner.ToProjectRelativeOrAbsolute(picked);
+                }
+                if (GUILayout.Button("Auto", GUILayout.Width(44)))
+                {
+                    string foundMeta = GaussianSplatPythonRunner.TryFindSiblingHybridMetadata(propSrc.stringValue);
+                    if (!string.IsNullOrEmpty(foundMeta))
+                        propMetaPath.stringValue = foundMeta;
+                }
+                EditorGUILayout.EndHorizontal();
+
+                EditorGUILayout.PropertyField(m_PropSettings.FindPropertyRelative("artworkMaterialMode"));
+                EditorGUILayout.PropertyField(m_PropSettings.FindPropertyRelative("saveArtworkAssetsInProject"));
+                EditorGUI.indentLevel--;
+            }
+
             serializedObject.ApplyModifiedProperties();
 
             // Action Buttons
@@ -140,6 +181,14 @@ namespace GaussianSplatting.Editor
             if (GUILayout.Button("Regenerate Splat + Colliders", GUILayout.Height(30)))
             {
                 Regenerate(opt, runSplat: true, runColliders: true);
+            }
+
+            if (opt.m_Settings.importHybridArtworks && !string.IsNullOrWhiteSpace(opt.m_Settings.hybridMetadataPath))
+            {
+                if (GUILayout.Button("Rebuild / Realign Hybrid Artworks", GUILayout.Height(26)))
+                {
+                    RebuildOrRealignArtworks(opt, forceRebuild: true);
+                }
             }
 
             if (!string.IsNullOrEmpty(opt.m_LastOutputPath))
@@ -166,6 +215,11 @@ namespace GaussianSplatting.Editor
                     EditorUtility.DisplayDialog("Splat Regeneration Failed", err, "OK");
                     return;
                 }
+
+                if (opt.m_Settings.importHybridArtworks && !string.IsNullOrWhiteSpace(opt.m_Settings.hybridMetadataPath))
+                {
+                    RebuildOrRealignArtworks(opt, forceRebuild: false);
+                }
             }
 
             if (runColliders)
@@ -185,6 +239,52 @@ namespace GaussianSplatting.Editor
                 {
                     EditorUtility.DisplayDialog("Collider Extraction Failed", err, "OK");
                 }
+            }
+        }
+
+        static void RebuildOrRealignArtworks(GaussianSplatOptimizer opt, bool forceRebuild)
+        {
+            string metaFull = GaussianSplatPythonRunner.ResolveProjectOrAbsolutePath(opt.m_Settings.hybridMetadataPath);
+            if (!File.Exists(metaFull))
+                return;
+
+            var artworkBuilder = opt.GetComponent<GaussianSplatArtworkBuilder>();
+            if (artworkBuilder == null)
+                artworkBuilder = Undo.AddComponent<GaussianSplatArtworkBuilder>(opt.gameObject);
+
+            bool needsRebuild = forceRebuild
+                || artworkBuilder.BuiltArtworkCount == 0
+                || artworkBuilder.BakedArtworks.Count == 0
+                || artworkBuilder.MaterialMode != opt.m_Settings.artworkMaterialMode
+                || !string.Equals(artworkBuilder.MetadataJsonPath, opt.m_Settings.hybridMetadataPath, System.StringComparison.Ordinal);
+
+            if (!needsRebuild && opt.m_HasUnityFromSource)
+            {
+                Undo.RegisterFullObjectHierarchyUndo(opt.gameObject, "Realign Hybrid Artworks");
+                artworkBuilder.RealignArtworks(opt.m_LastUnityFromSource);
+                EditorUtility.SetDirty(artworkBuilder);
+                EditorUtility.SetDirty(opt.gameObject);
+                SceneView.RepaintAll();
+                return;
+            }
+
+            Undo.RegisterFullObjectHierarchyUndo(opt.gameObject, "Rebuild Hybrid Artworks");
+            artworkBuilder.MetadataJsonPath = opt.m_Settings.hybridMetadataPath;
+            artworkBuilder.MaterialMode = opt.m_Settings.artworkMaterialMode;
+            artworkBuilder.SaveAssetsInProject = opt.m_Settings.saveArtworkAssetsInProject;
+
+            string baseOutFolder = (opt.m_Settings.outputFolder ?? "Assets/GaussianSplats").Trim().Replace('\\', '/').TrimEnd('/');
+            if (!baseOutFolder.StartsWith("Assets", System.StringComparison.OrdinalIgnoreCase) ||
+                baseOutFolder.StartsWith("Assets/StreamingAssets", System.StringComparison.OrdinalIgnoreCase))
+            {
+                baseOutFolder = "Assets/GaussianSplats";
+            }
+            artworkBuilder.GeneratedAssetsFolder = $"{baseOutFolder}/{opt.m_Settings.GetEffectiveBaseName()}_Artworks";
+
+            Matrix4x4? xform = opt.m_HasUnityFromSource ? (Matrix4x4?)opt.m_LastUnityFromSource : null;
+            if (!GaussianSplatArtworkBuilderEditor.BuildArtworksInEditor(artworkBuilder, metaFull, xform))
+            {
+                EditorUtility.DisplayDialog("Hybrid Artwork Build Warning", artworkBuilder.LastError ?? "Failed to build hybrid artworks.", "OK");
             }
         }
     }
