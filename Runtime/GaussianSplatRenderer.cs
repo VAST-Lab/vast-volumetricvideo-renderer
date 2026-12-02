@@ -51,6 +51,17 @@ namespace GaussianSplatting.Runtime
         const int kGpuViewDataSize = 28;
         GaussianSplatTemporalAccumulator m_TemporalAccumulator;
         int m_SceneVersion;
+        Camera m_LastSortedCamera;
+        Vector3 m_LastSortedCamPos;
+        Vector3 m_LastSortedCamForward;
+        int m_LastSortedSceneVersion = -1;
+        int m_LastSortedSplatCount = -1;
+        int m_LastSortedTransformHash;
+        int m_LastSortedFrame = -1000;
+        bool m_LastSorted16Bit;
+        bool m_BuffersJustAllocated = true;
+        bool m_NeedSortThisFrame = true;
+        public bool lastFrameSkippedSort { get; private set; }
 #if UNITY_EDITOR
         readonly HashSet<Camera> m_RenderedSceneViews = new();
 #endif
@@ -139,6 +150,8 @@ namespace GaussianSplatting.Runtime
             m_GpuSortKeys?.Dispose(); m_GpuSortKeys = null;
             m_SorterArgs.resources.Dispose();
             m_SorterArgs = default;
+            m_BuffersJustAllocated = true;
+            m_LastSortedCamera = null;
         }
 
         void EnsureSplatBuffers()
@@ -150,16 +163,24 @@ namespace GaussianSplatting.Runtime
             // note: view compute kernel and vertex shader still need valid bindings on WebGPU,
             // even when not writing or reading global sort keys
             int sortCount = gpuSorting ? Mathf.Max(1, m_SplatCount) : 1;
-            if (m_GpuView != null && m_GpuView.count == viewCount &&
-                m_GpuSortKeys != null && m_GpuSortKeys.count == sortCount &&
-                (m_SorterArgs.resources.altBuffer != null) == gpuSorting)
+
+            // Grow-only buffer reuse (shrinks only if >2x oversized) to avoid frame hitches when toggling splats
+            bool viewFits = m_GpuView != null && m_GpuView.count >= viewCount &&
+                            (!useComputeView || m_GpuView.count <= viewCount * 2);
+            bool sortFits = m_GpuSortKeys != null && m_GpuSortKeys.count >= sortCount &&
+                            (!gpuSorting || m_GpuSortKeys.count <= sortCount * 2);
+            bool sorterFits = (m_SorterArgs.resources.altBuffer != null) == gpuSorting &&
+                              (!gpuSorting || m_SorterArgs.resources.altBuffer.count >= sortCount);
+            if (viewFits && sortFits && sorterFits)
                 return;
+
             DisposeSplatBuffers();
             try
             {
                 m_GpuView = new GraphicsBuffer(GraphicsBuffer.Target.Structured, viewCount, kGpuViewDataSize) {name = "GaussianSplatViewData"};
                 m_GpuSortDistances = new GraphicsBuffer(GraphicsBuffer.Target.Structured, sortCount, 4) {name = "GaussianSplatSortDistances"};
                 m_GpuSortKeys = new GraphicsBuffer(GraphicsBuffer.Target.Structured, sortCount, 4) {name = "GaussianSplatSortIndices"};
+                m_BuffersJustAllocated = true;
                 if (!gpuSorting)
                     return;
                 m_Sorter ??= new GpuSorting(options.csUtilities, options.csSortWave);
@@ -168,7 +189,8 @@ namespace GaussianSplatting.Runtime
                     count = (uint)m_SplatCount,
                     inputKeys = m_GpuSortDistances,
                     inputValues = m_GpuSortKeys,
-                    resources = GpuSorting.SupportResources.Load((uint)m_SplatCount)
+                    resources = GpuSorting.SupportResources.Load((uint)sortCount),
+                    sort16Bit = options.m_Use16BitGpuSort
                 };
             }
             catch
@@ -300,16 +322,84 @@ namespace GaussianSplatting.Runtime
             return true;
         }
 
+        int ComputeActiveTransformHash()
+        {
+            var hash = new HashCode();
+            foreach (var (gs, _) in m_ActiveSplats)
+            {
+                hash.Add(gs);
+                hash.Add(gs.transform.localToWorldMatrix);
+            }
+            return hash.ToHashCode();
+        }
+
+        bool ShouldSortThisFrame(Camera cam, Matrix4x4 viewMatrix)
+        {
+            var options = GaussianSplatRenderingOptions.instance;
+            if (!options.needGpuSorting || m_Sorter == null || !m_Sorter.Valid)
+            {
+                lastFrameSkippedSort = false;
+                return false;
+            }
+
+            Matrix4x4 invView = viewMatrix.inverse;
+            Vector3 camPos = invView.GetColumn(3);
+            Vector3 camFwd = -((Vector3)invView.GetColumn(2)).normalized;
+            int transformHash = ComputeActiveTransformHash();
+
+            bool mustSort = !options.m_AdaptiveGpuSort ||
+                            m_BuffersJustAllocated ||
+                            m_LastSortedCamera != cam ||
+                            m_LastSortedSceneVersion != m_SceneVersion ||
+                            m_LastSortedSplatCount != m_SplatCount ||
+                            m_LastSortedTransformHash != transformHash ||
+                            m_LastSorted16Bit != options.m_Use16BitGpuSort;
+
+            if (!mustSort)
+            {
+                float posDelta = Vector3.Distance(camPos, m_LastSortedCamPos);
+                float angleDelta = Vector3.Angle(camFwd, m_LastSortedCamForward);
+                if (posDelta < options.m_SortPositionThreshold && angleDelta < options.m_SortAngleThreshold)
+                {
+                    lastFrameSkippedSort = true;
+                    return false;
+                }
+
+                int minInterval = Mathf.Max(1, options.m_MinSortFrameInterval);
+                int framesSince = Time.frameCount - m_LastSortedFrame;
+                bool largeJump = posDelta >= Mathf.Max(0.25f, options.m_SortPositionThreshold * 8f) ||
+                                 angleDelta >= Mathf.Max(12f, options.m_SortAngleThreshold * 6f);
+                if (Application.isPlaying && minInterval > 1 && framesSince < minInterval && !largeJump)
+                {
+                    lastFrameSkippedSort = true;
+                    return false;
+                }
+            }
+
+            m_LastSortedCamera = cam;
+            m_LastSortedCamPos = camPos;
+            m_LastSortedCamForward = camFwd;
+            m_LastSortedSceneVersion = m_SceneVersion;
+            m_LastSortedSplatCount = m_SplatCount;
+            m_LastSortedTransformHash = transformHash;
+            m_LastSortedFrame = Time.frameCount;
+            m_LastSorted16Bit = options.m_Use16BitGpuSort;
+            m_BuffersJustAllocated = false;
+            lastFrameSkippedSort = false;
+            return true;
+        }
+
         // ReSharper disable once MemberCanBePrivate.Global - used by HDRP/URP features that are not always compiled
         public void SortAllSplats(Camera cam, CommandBuffer cmb)
         {
             if (cam.cameraType == CameraType.Preview)
                 return;
             var options = GaussianSplatRenderingOptions.instance;
-            if (!options.needGpuSorting || m_Sorter == null || !m_Sorter.Valid)
+            if (!options.needGpuSorting || !m_NeedSortThisFrame || m_Sorter == null || !m_Sorter.Valid)
                 return;
             cmb.BeginSample(GaussianSplatRenderer.s_ProfSort);
             m_SorterArgs.count = (uint)m_SplatCount;
+            m_SorterArgs.sort16Bit = options.m_Use16BitGpuSort;
             m_Sorter.Dispatch(cmb, m_SorterArgs);
             cmb.EndSample(GaussianSplatRenderer.s_ProfSort);
         }
@@ -320,7 +410,7 @@ namespace GaussianSplatting.Runtime
             var options = GaussianSplatRenderingOptions.instance;
             if (options.m_RenderMode == RenderMode.DebugPoints || !options.supportsComputeViewData)
                 return;
-            bool writeSortKeys = options.needGpuSorting;
+            bool writeSortKeys = options.needGpuSorting && m_NeedSortThisFrame;
             int offset = 0;
             foreach (var (gs, _) in m_ActiveSplats)
             {
@@ -472,6 +562,7 @@ namespace GaussianSplatting.Runtime
             Matrix4x4 viewMatrix = view ?? cam.worldToCameraMatrix;
             width = width > 0 ? width : (XRSettings.eyeTextureWidth != 0 ? XRSettings.eyeTextureWidth : cam.pixelWidth);
             height = height > 0 ? height : (XRSettings.eyeTextureHeight != 0 ? XRSettings.eyeTextureHeight : cam.pixelHeight);
+            m_NeedSortThisFrame = ShouldSortThisFrame(cam, viewMatrix);
             CacheViewDataForAllSplats(cam, cmb, gpuProjection, viewMatrix, width, height);
             SortAllSplats(cam, cmb);
             RenderAllSplats(cam, cmb, gpuProjection, viewMatrix, width, height);
@@ -612,8 +703,12 @@ namespace GaussianSplatting.Runtime
         public float m_OpacityScale = 1.0f;
         [Range(0, 3)] [Tooltip("Spherical Harmonics order to use")]
         public int m_SHOrder = 3;
-        [Tooltip("0 = no limit. Dynamically downsamples splats on load if count exceeds this value.")]
+        [Tooltip("0 = no limit. Dynamically downsamples splats on load by visual importance if count exceeds this value.")]
         public int m_MaxSplats = 0;
+        [Tooltip("Source coordinate convention to convert into Unity Left-Handed Y-Up on load. Leave as Raw for already-aligned Unity SPZ assets.")]
+        public GaussianSplatCoordinateSystem m_CoordinateSystem = GaussianSplatCoordinateSystem.Raw;
+        [Tooltip("Automatically shift loaded splat Y positions so the detected interior floor rests at local Y = 0.")]
+        public bool m_AlignFloorToZero = false;
 
         static GraphicsBuffer s_DummyIndexBuffer;
 
@@ -627,6 +722,9 @@ namespace GaussianSplatting.Runtime
         GaussianSplatSourceType m_PrevSourceType;
         GaussianSplatAsset m_PrevSplatAsset;
         TextAsset m_PrevTextAsset;
+        GaussianSplatCoordinateSystem m_PrevCoordinateSystem;
+        bool m_PrevAlignFloorToZero;
+        int m_PrevMaxSplats;
         GaussianSplatLoadOperation m_LoadOperation;
         int m_SHCoefficients;
         bool m_Registered;
@@ -670,6 +768,7 @@ namespace GaussianSplatting.Runtime
             public static readonly int SplatOffset = Shader.PropertyToID("_SplatOffset");
             public static readonly int UseOrderBuffer = Shader.PropertyToID("_UseOrderBuffer");
             public static readonly int WriteSortKeys = Shader.PropertyToID("_WriteSortKeys");
+            public static readonly int Sort16Bit = Shader.PropertyToID("_Sort16Bit");
             public static readonly int OrderBuffer = Shader.PropertyToID("_OrderBuffer");
             public static readonly int SplatScale = Shader.PropertyToID("_SplatScale");
             public static readonly int SplatOpacityScale = Shader.PropertyToID("_SplatOpacityScale");
@@ -908,6 +1007,9 @@ namespace GaussianSplatting.Runtime
             m_PrevSourceType = m_SourceType;
             m_PrevSplatAsset = m_SplatAsset;
             m_PrevTextAsset = m_TextAsset;
+            m_PrevCoordinateSystem = m_CoordinateSystem;
+            m_PrevAlignFloorToZero = m_AlignFloorToZero;
+            m_PrevMaxSplats = m_MaxSplats;
             loadError = null;
             cameras = Array.Empty<GaussianSplatCameras.CameraInfo>();
 
@@ -945,15 +1047,15 @@ namespace GaussianSplatting.Runtime
                 {
                     case GaussianSplatSourceType.FileOrUrl:
                         if (string.IsNullOrWhiteSpace(m_SourcePath)) return;
-                        m_LoadOperation = new GaussianSplatLoadOperation(Application.streamingAssetsPath, m_SourcePath);
+                        m_LoadOperation = new GaussianSplatLoadOperation(Application.streamingAssetsPath, m_SourcePath, false, m_CoordinateSystem);
                         break;
                     case GaussianSplatSourceType.SplatAsset:
                         if (m_SplatAsset == null || !m_SplatAsset.isValid) return;
-                        m_LoadOperation = new GaussianSplatLoadOperation(m_SplatAsset.compressedData, m_SplatAsset.camerasJson);
+                        m_LoadOperation = new GaussianSplatLoadOperation(m_SplatAsset.compressedData, m_SplatAsset.camerasJson, m_CoordinateSystem);
                         break;
                     case GaussianSplatSourceType.TextAssetBytes:
                         if (m_TextAsset == null || m_TextAsset.bytes == null || m_TextAsset.bytes.Length == 0) return;
-                        m_LoadOperation = new GaussianSplatLoadOperation(m_TextAsset.bytes);
+                        m_LoadOperation = new GaussianSplatLoadOperation(m_TextAsset.bytes, null, m_CoordinateSystem);
                         break;
                 }
 
@@ -1065,6 +1167,7 @@ namespace GaussianSplatting.Runtime
             cmb.SetComputeBufferParam(cs, kKernelCalcViewData, Props.SplatSortKeys, indices);
             cmb.SetComputeIntParam(cs, Props.SplatOffset, offset);
             cmb.SetComputeIntParam(cs, Props.WriteSortKeys, writeSortKeys ? 1 : 0);
+            cmb.SetComputeIntParam(cs, Props.Sort16Bit, options.m_Use16BitGpuSort ? 1 : 0);
             cmb.SetComputeMatrixParam(cs, Props.MatrixMV, matView * matO2W);
             cmb.SetComputeMatrixParam(cs, Props.MatrixP, projection);
             cmb.SetComputeMatrixParam(cs, Props.MatrixVP, projection * matView);
@@ -1084,7 +1187,10 @@ namespace GaussianSplatting.Runtime
 
         public void Update()
         {
-            bool sourceChanged = m_PrevSourceType != m_SourceType;
+            bool sourceChanged = m_PrevSourceType != m_SourceType
+                || m_PrevCoordinateSystem != m_CoordinateSystem
+                || m_PrevAlignFloorToZero != m_AlignFloorToZero
+                || m_PrevMaxSplats != m_MaxSplats;
             if (m_SourceType == GaussianSplatSourceType.FileOrUrl)
                 sourceChanged |= m_PrevSourcePath != m_SourcePath;
             else if (m_SourceType == GaussianSplatSourceType.SplatAsset)
@@ -1115,6 +1221,10 @@ namespace GaussianSplatting.Runtime
                 using var data = m_LoadOperation.TakeData();
                 if (data != null)
                 {
+                    if (m_AlignFloorToZero)
+                    {
+                        data.AlignFloorToZero();
+                    }
                     if (m_MaxSplats > 0 && data.count > m_MaxSplats)
                     {
                         data.Downsample(m_MaxSplats);

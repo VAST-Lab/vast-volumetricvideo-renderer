@@ -22,6 +22,9 @@ namespace GaussianSplatting.Editor
         SerializedProperty m_PropSplatScale;
         SerializedProperty m_PropOpacityScale;
         SerializedProperty m_PropSHOrder;
+        SerializedProperty m_PropMaxSplats;
+        SerializedProperty m_PropCoordinateSystem;
+        SerializedProperty m_PropAlignFloorToZero;
 
         readonly Utils.FilePickerControl m_FilePicker = new();
         int m_CameraIndex = 0;
@@ -37,6 +40,9 @@ namespace GaussianSplatting.Editor
             m_PropSplatScale = serializedObject.FindProperty("m_SplatScale");
             m_PropOpacityScale = serializedObject.FindProperty("m_OpacityScale");
             m_PropSHOrder = serializedObject.FindProperty("m_SHOrder");
+            m_PropMaxSplats = serializedObject.FindProperty("m_MaxSplats");
+            m_PropCoordinateSystem = serializedObject.FindProperty("m_CoordinateSystem");
+            m_PropAlignFloorToZero = serializedObject.FindProperty("m_AlignFloorToZero");
         }
 
         public override bool RequiresConstantRepaint() => ((GaussianSplatRenderer)target).isLoading || m_WasLoading;
@@ -131,6 +137,12 @@ namespace GaussianSplatting.Editor
             }
 
             EditorGUILayout.Space();
+            GUILayout.Label("Orientation & Optimization", EditorStyles.boldLabel);
+            EditorGUILayout.PropertyField(m_PropCoordinateSystem, new GUIContent("Coordinate System"));
+            EditorGUILayout.PropertyField(m_PropAlignFloorToZero, new GUIContent("Align Floor To Y=0"));
+            EditorGUILayout.PropertyField(m_PropMaxSplats, new GUIContent("Max Splats (0 = All)"));
+
+            EditorGUILayout.Space();
             GUILayout.Label("Render Options", EditorStyles.boldLabel);
             EditorGUILayout.PropertyField(m_PropRenderOrder);
             EditorGUILayout.PropertyField(m_PropSplatScale);
@@ -155,10 +167,16 @@ namespace GaussianSplatting.Editor
             }
 
             bool sourceChanged = false;
+            var coordSys = (GaussianSplatCoordinateSystem)m_PropCoordinateSystem.enumValueIndex;
+            bool alignFloor = m_PropAlignFloorToZero.boolValue;
+            int maxSplats = m_PropMaxSplats.intValue;
             foreach (var obj in targets)
             {
                 var targetGs = (GaussianSplatRenderer)obj;
                 sourceChanged |= targetGs.m_SourceType != sourceType;
+                sourceChanged |= !m_PropCoordinateSystem.hasMultipleDifferentValues && targetGs.m_CoordinateSystem != coordSys;
+                sourceChanged |= !m_PropAlignFloorToZero.hasMultipleDifferentValues && targetGs.m_AlignFloorToZero != alignFloor;
+                sourceChanged |= !m_PropMaxSplats.hasMultipleDifferentValues && targetGs.m_MaxSplats != maxSplats;
                 if (sourceType == GaussianSplatSourceType.FileOrUrl)
                     sourceChanged |= !source.hasMultipleDifferentValues && targetGs.m_SourcePath != sourcePath;
                 else if (sourceType == GaussianSplatSourceType.SplatAsset)

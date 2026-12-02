@@ -27,6 +27,7 @@ RWStructuredBuffer<uint> _SplatSortKeys;
 uint _SplatCount;
 uint _SplatOffset;
 uint _WriteSortKeys;
+uint _Sort16Bit;
 
 // radix sort etc. friendly, see http://stereopsis.com/radix.html
 uint FloatToSortableUint(float f)
@@ -106,7 +107,10 @@ void CSCalcViewData (uint3 id : SV_DispatchThreadID)
     if (_WriteSortKeys != 0)
     {
         float depth = -mul(_MatrixMV, float4(splat.pos, 1)).z;
-        _SplatSortDistances[outputIndex] = FloatToSortableUint(depth);
+        uint key = FloatToSortableUint(depth);
+        if (_Sort16Bit != 0)
+            key >>= 16;
+        _SplatSortDistances[outputIndex] = key;
         _SplatSortKeys[outputIndex] = outputIndex;
     }
 }

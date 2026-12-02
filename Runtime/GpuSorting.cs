@@ -30,6 +30,7 @@ namespace GaussianSplatting.Runtime
             public GraphicsBuffer   inputKeys;
             public GraphicsBuffer   inputValues;
             public SupportResources resources;
+            public bool             sort16Bit;
             internal int workGroupCount;
         }
 
@@ -186,8 +187,10 @@ namespace GaussianSplatting.Runtime
             cmd.SetComputeBufferParam(m_CS, m_kernelInitDeviceRadixSort, "b_globalHist", args.resources.globalHistBuffer);
             cmd.DispatchCompute(m_CS, m_kernelInitDeviceRadixSort, 1, 1, 1);
 
-            // Execute the sort algorithm in 8-bit increments
-            for (constants.radixShift = 0; constants.radixShift < 32; constants.radixShift += DEVICE_RADIX_SORT_BITS)
+            // Execute the sort algorithm in 8-bit increments (2 passes for 16-bit bfloat16 depth, 4 passes for full 32-bit).
+            // Both 2 and 4 are even, so the final sorted payload always lands back in args.inputValues.
+            uint maxBits = args.sort16Bit ? 16u : 32u;
+            for (constants.radixShift = 0; constants.radixShift < maxBits; constants.radixShift += DEVICE_RADIX_SORT_BITS)
             {
                 cmd.SetComputeIntParam(m_CS, "e_radixShift", (int)constants.radixShift);
 

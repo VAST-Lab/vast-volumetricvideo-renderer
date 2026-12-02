@@ -12,10 +12,6 @@ namespace GaussianSplatting.Editor
     [ScriptedImporter(1, new[] { "spz", "3dgs" }, new[] { "ply" })]
     public class GaussianSplatImporter : ScriptedImporter
     {
-        [Tooltip("Clamp higher-order SH coefficients to save memory and bandwidth for WebGPU / itch.io builds")]
-        [Range(0, 3)]
-        public int maxSHDegree = 3;
-
         public override void OnImportAsset(AssetImportContext ctx)
         {
             byte[] fileBytes = File.ReadAllBytes(ctx.assetPath);
@@ -63,10 +59,11 @@ namespace GaussianSplatting.Editor
                 {
                     asset.compressedData = SPZTranscoder.ConvertPlyToSpzV4(
                         fileBytes,
-                        maxSHDegree,
+                        3,
                         out asset.splatCount,
                         out asset.shDegree,
-                        out asset.bounds);
+                        out asset.bounds,
+                        GaussianSplatCoordinateSystem.Raw);
                     asset.formatVersion = 4;
                 }
                 catch (Exception e)

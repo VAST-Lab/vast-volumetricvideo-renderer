@@ -33,6 +33,7 @@ namespace GaussianSplatting.Runtime
         // spzVersion == 0 selects PLY; versions 1–4 select SPZ.
         public int spzVersion;
         public int spzTotalCount, spzFractionalBits;
+        public GaussianSplatCoordinateSystem coordinateSystem;
 
         [NativeDisableParallelForRestriction] public NativeArray<uint> positions, geometry, colors, sh;
         [WriteOnly] public NativeArray<BatchResult> results;
@@ -52,13 +53,23 @@ namespace GaussianSplatting.Runtime
                     ? DecodePly(src + local * stride, sh)
                     : DecodeSpz(src, index, sh);
 
+                // apply optional source -> Unity LH Y-Up coordinate conversion
+                bool reorient = coordinateSystem != GaussianSplatCoordinateSystem.Raw;
+                if (reorient)
+                {
+                    splat.position = GaussianSplatCoordinateUtils.TransformPosition(splat.position, coordinateSystem);
+                    if (spzVersion >= 3)
+                        splat.rotation = GaussianUtils.DecodeSpzSmallest3Rotation(splat.packedRotation);
+                    GaussianSplatCoordinateUtils.TransformSH(sh, shCoefficients, coordinateSystem);
+                }
+
                 // encode splat into our GPU format
                 bool valid =
                     math.all(math.isfinite(splat.position)) &&
                     FitsHalf(splat.scale) &&
                     math.all(math.isfinite(splat.color)) &&
                     math.isfinite(splat.opacity) &&
-                    (spzVersion >= 3 || (math.all(math.isfinite(splat.rotation)) &&
+                    ((spzVersion >= 3 && !reorient) || (math.all(math.isfinite(splat.rotation)) &&
                         math.lengthsq(splat.rotation) >= 1e-20f));
                 float range = 0;
                 for (int c = 0; c < shCoefficients; ++c)
@@ -76,9 +87,19 @@ namespace GaussianSplatting.Runtime
                 positions[index * 3 + 0] = math.asuint(splat.position.x);
                 positions[index * 3 + 1] = math.asuint(splat.position.y);
                 positions[index * 3 + 2] = math.asuint(splat.position.z);
-                geometry[index * 3 + 0] = spzVersion >= 3
-                    ? splat.packedRotation
-                    : GaussianUtils.EncodeSpzSmallest3Rotation(math.normalize(splat.rotation));
+                uint encodedRot;
+                if (spzVersion >= 3 && !reorient)
+                {
+                    encodedRot = splat.packedRotation;
+                }
+                else
+                {
+                    float4 rotNorm = math.normalize(splat.rotation);
+                    if (reorient)
+                        rotNorm = GaussianSplatCoordinateUtils.TransformRotation(rotNorm, coordinateSystem);
+                    encodedRot = GaussianUtils.EncodeSpzSmallest3Rotation(rotNorm);
+                }
+                geometry[index * 3 + 0] = encodedRot;
                 geometry[index * 3 + 1] = Half2(splat.scale.x, splat.scale.y);
                 geometry[index * 3 + 2] = Half2(splat.scale.z, splat.opacity);
                 colors[index] = GaussianUtils.PackColorRGB10E2(splat.color);

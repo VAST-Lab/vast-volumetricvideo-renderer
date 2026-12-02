@@ -64,9 +64,16 @@ namespace GaussianSplatting.Editor
         }
 
         /// <summary>
-        /// Transcodes a raw PLY file byte array into a compact SPZ v4 binary payload.
+        /// Transcodes a raw PLY file byte array into a compact SPZ v4 binary payload,
+        /// optionally converting coordinates, rotations, and SH into Unity Left-Handed Y-Up.
         /// </summary>
-        public static byte[] ConvertPlyToSpzV4(byte[] plyBytes, int maxSHDegree, out int splatCount, out int outDegree, out Bounds bounds)
+        public static unsafe byte[] ConvertPlyToSpzV4(
+            byte[] plyBytes,
+            int maxSHDegree,
+            out int splatCount,
+            out int outDegree,
+            out Bounds bounds,
+            GaussianSplatCoordinateSystem coordinateSystem = GaussianSplatCoordinateSystem.Raw)
         {
             using var stream = new MemoryStream(plyBytes, writable: false);
             var plyHeader = PLYFileReader.ReadHeader(stream);
@@ -79,6 +86,7 @@ namespace GaussianSplatting.Editor
 
                 int shCoeffs = (outDegree + 1) * (outDegree + 1) - 1;
                 int plyCoeffs = (plyHeader.degree + 1) * (plyHeader.degree + 1) - 1;
+                bool reorient = coordinateSystem != GaussianSplatCoordinateSystem.Raw;
 
                 // Allocate uncompressed stream buffers
                 byte[] posStream = new byte[splatCount * 9];
@@ -87,6 +95,7 @@ namespace GaussianSplatting.Editor
                 byte[] scaleStream = new byte[splatCount * 3];
                 byte[] rotStream = new byte[splatCount * 4];
                 byte[] shStream = shCoeffs > 0 ? new byte[splatCount * shCoeffs * 3] : null;
+                float3* shTemp = stackalloc float3[15];
 
                 float3 minPos = new float3(float.PositiveInfinity);
                 float3 maxPos = new float3(float.NegativeInfinity);
@@ -99,18 +108,20 @@ namespace GaussianSplatting.Editor
                         break;
 
                     // Read PLY floats
-                    float px = ReadFloat(rowBuffer, plyHeader.properties[0]);
-                    float py = ReadFloat(rowBuffer, plyHeader.properties[1]);
-                    float pz = ReadFloat(rowBuffer, plyHeader.properties[2]);
+                    float3 pos = new float3(
+                        ReadFloat(rowBuffer, plyHeader.properties[0]),
+                        ReadFloat(rowBuffer, plyHeader.properties[1]),
+                        ReadFloat(rowBuffer, plyHeader.properties[2]));
+                    if (reorient)
+                        pos = GaussianSplatCoordinateUtils.TransformPosition(pos, coordinateSystem);
 
-                    float3 pos = new float3(px, py, pz);
                     minPos = math.min(minPos, pos);
                     maxPos = math.max(maxPos, pos);
 
                     // Fixed-24 Positions
-                    WriteFixed24(posStream, i * 9 + 0, px, fractionScale);
-                    WriteFixed24(posStream, i * 9 + 3, py, fractionScale);
-                    WriteFixed24(posStream, i * 9 + 6, pz, fractionScale);
+                    WriteFixed24(posStream, i * 9 + 0, pos.x, fractionScale);
+                    WriteFixed24(posStream, i * 9 + 3, pos.y, fractionScale);
+                    WriteFixed24(posStream, i * 9 + 6, pos.z, fractionScale);
 
                     // Scale: PLY log-scale -> SPZ byte: byte = (log_scale + 10) * 16
                     float sx = ReadFloat(rowBuffer, plyHeader.properties[3]);
@@ -120,12 +131,14 @@ namespace GaussianSplatting.Editor
                     scaleStream[i * 3 + 1] = (byte)Mathf.Clamp(Mathf.RoundToInt((sy + 10f) * 16f), 0, 255);
                     scaleStream[i * 3 + 2] = (byte)Mathf.Clamp(Mathf.RoundToInt((sz + 10f) * 16f), 0, 255);
 
-                    // Rotation: normalized quaternion -> SPZ smallest-3 uint32
+                    // Rotation: normalized quaternion -> optional coordinate transform -> SPZ smallest-3 uint32
                     float rx = ReadFloat(rowBuffer, plyHeader.properties[6]);
                     float ry = ReadFloat(rowBuffer, plyHeader.properties[7]);
                     float rz = ReadFloat(rowBuffer, plyHeader.properties[8]);
                     float rw = ReadFloat(rowBuffer, plyHeader.properties[9]);
                     float4 quat = math.normalize(new float4(rx, ry, rz, rw));
+                    if (reorient)
+                        quat = GaussianSplatCoordinateUtils.TransformRotation(quat, coordinateSystem);
                     uint packedRot = GaussianUtils.EncodeSpzSmallest3Rotation(quat);
                     rotStream[i * 4 + 0] = (byte)(packedRot & 0xFF);
                     rotStream[i * 4 + 1] = (byte)((packedRot >> 8) & 0xFF);
@@ -150,13 +163,19 @@ namespace GaussianSplatting.Editor
                     {
                         for (int c = 0; c < shCoeffs; ++c)
                         {
-                            float shR = ReadFloat(rowBuffer, plyHeader.properties[14 + c]);
-                            float shG = ReadFloat(rowBuffer, plyHeader.properties[14 + c + plyCoeffs]);
-                            float shB = ReadFloat(rowBuffer, plyHeader.properties[14 + c + plyCoeffs * 2]);
+                            shTemp[c] = new float3(
+                                ReadFloat(rowBuffer, plyHeader.properties[14 + c]),
+                                ReadFloat(rowBuffer, plyHeader.properties[14 + c + plyCoeffs]),
+                                ReadFloat(rowBuffer, plyHeader.properties[14 + c + plyCoeffs * 2]));
+                        }
+                        if (reorient)
+                            GaussianSplatCoordinateUtils.TransformSH(shTemp, shCoeffs, coordinateSystem);
+                        for (int c = 0; c < shCoeffs; ++c)
+                        {
                             int baseDst = i * shCoeffs * 3 + c * 3;
-                            shStream[baseDst + 0] = (byte)Mathf.Clamp(Mathf.RoundToInt(shR * 128f + 128f), 0, 255);
-                            shStream[baseDst + 1] = (byte)Mathf.Clamp(Mathf.RoundToInt(shG * 128f + 128f), 0, 255);
-                            shStream[baseDst + 2] = (byte)Mathf.Clamp(Mathf.RoundToInt(shB * 128f + 128f), 0, 255);
+                            shStream[baseDst + 0] = (byte)Mathf.Clamp(Mathf.RoundToInt(shTemp[c].x * 128f + 128f), 0, 255);
+                            shStream[baseDst + 1] = (byte)Mathf.Clamp(Mathf.RoundToInt(shTemp[c].y * 128f + 128f), 0, 255);
+                            shStream[baseDst + 2] = (byte)Mathf.Clamp(Mathf.RoundToInt(shTemp[c].z * 128f + 128f), 0, 255);
                         }
                     }
                 }

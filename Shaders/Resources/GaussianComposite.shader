@@ -62,6 +62,7 @@ float3 _SplatCameraPosition;
 uint _SplatOrthographic;
 float2 _SplatRenderSize; // need externally passed RT size; in URP/HDRP RTHandle backing texture can be larger
 float4 _CameraTargetTexture_TexelSize;
+float _SplatMaxRetention;
 
 // use YCoCg for history rejection, similar to SteadySplats
 float4 HistoryColor(float4 color)
@@ -127,12 +128,15 @@ half4 ReprojectHistory(float2 pixel, half4 current)
     float4 deviation = sqrt(max(0, secondMoment / 9.0 - mean * mean));
     float velocity = length(uv * size - pixel);
 
-    // confidence width from paper: 4 stddev at zero pixel motion, reduced to 1 at >=4 pixels of motion
-    float gamma = lerp(4.0, 1.0, saturate(velocity / 4.0));
-    float4 extent = max(gamma * deviation, float4(0.01, 0.005, 0.005, 0.01));
+    // confidence width from paper: 4 stddev at zero pixel motion, reduced to 1.25 at >=6 pixels of motion
+    float gamma = lerp(4.0, 1.25, saturate(velocity / 6.0));
+    float4 extent = max(gamma * deviation, float4(0.012, 0.006, 0.006, 0.012));
     float4 distance = abs(HistoryColor(history) - mean) / extent;
     float mismatch = max(max(distance.x, distance.y), max(distance.z, distance.w));
-    float retention = 0.7 / max(1.0, mismatch);
+    // velocity-adaptive base retention: high (default 0.90) when slow/stopping, relaxing to ~0.65 on fast turns
+    float maxRet = _SplatMaxRetention > 0.0 ? _SplatMaxRetention : 0.90;
+    float baseRetention = lerp(maxRet, min(maxRet, 0.65), saturate(velocity / 6.0));
+    float retention = baseRetention / max(1.0, mismatch);
     return lerp(current, history, retention);
 }
 #else

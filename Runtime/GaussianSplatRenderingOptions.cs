@@ -62,8 +62,26 @@ namespace GaussianSplatting.Runtime
         public TransparencyMode m_Transparency = TransparencyMode.SortedBlended;
         [Tooltip("Stochastic temporal filtering")]
         public StochasticTemporalFilter m_TemporalFilter = StochasticTemporalFilter.Reprojected;
+        [Range(0.5f, 0.96f)]
+        [Tooltip("Maximum history retention during low-velocity camera motion in Reprojected mode (higher = smoother motion, slightly more trail)")]
+        public float m_ReprojectionMaxRetention = 0.90f;
         [Tooltip("Splat sorting backend (Auto uses GPU Radix Sort when compute shaders are available, or Octree CPU/WASM Sort otherwise)")]
         public SortingMode m_SortingMode = SortingMode.Auto;
+
+        [Header("GPU Radix Sort Performance")]
+        [Tooltip("Use 16-bit bfloat16 monotonic depth keys (2 radix passes instead of 4 -> 2x faster sorting on WebGPU & Desktop with millimeter near-field precision)")]
+        public bool m_Use16BitGpuSort = true;
+        [Tooltip("Skip GPU Radix Sort when the camera hasn't moved/rotated past the thresholds below, reusing the previous frame's sorted order")]
+        public bool m_AdaptiveGpuSort = true;
+        [Range(0f, 0.25f)]
+        [Tooltip("Minimum camera translation (meters) required to trigger a GPU re-sort when Adaptive Sort is enabled")]
+        public float m_SortPositionThreshold = 0.02f;
+        [Range(0f, 10f)]
+        [Tooltip("Minimum camera view-angle change (degrees) required to trigger a GPU re-sort when Adaptive Sort is enabled")]
+        public float m_SortAngleThreshold = 1.5f;
+        [Range(1, 6)]
+        [Tooltip("Minimum frames between GPU sorts during gentle motion (1 = every dirty frame, 2 = max every other frame). Large/fast moves always sort immediately.")]
+        public int m_MinSortFrameInterval = 1;
 
         [Header("Octree Culling & CPU/WASM Sort Settings")]
         [Tooltip("Also use Octree frustum culling + front-to-back ordering in Stochastic transparency mode when OctreeCpuSort is selected to reduce overdraw")]

@@ -13,7 +13,13 @@ namespace GaussianSplatting.Editor
         SerializedProperty m_PropScript;
         SerializedProperty m_PropTransparency;
         SerializedProperty m_PropTemporalFilter;
+        SerializedProperty m_PropReprojectionMaxRetention;
         SerializedProperty m_PropSortingMode;
+        SerializedProperty m_PropUse16BitGpuSort;
+        SerializedProperty m_PropAdaptiveGpuSort;
+        SerializedProperty m_PropSortPosThreshold;
+        SerializedProperty m_PropSortAngleThreshold;
+        SerializedProperty m_PropMinSortInterval;
         SerializedProperty m_PropOctreeCullInStochastic;
         SerializedProperty m_PropOctreeMaxDepth;
         SerializedProperty m_PropOctreeMaxSplatsPerLeaf;
@@ -29,7 +35,13 @@ namespace GaussianSplatting.Editor
             m_PropScript = serializedObject.FindProperty("m_Script");
             m_PropTransparency = serializedObject.FindProperty("m_Transparency");
             m_PropTemporalFilter = serializedObject.FindProperty("m_TemporalFilter");
+            m_PropReprojectionMaxRetention = serializedObject.FindProperty("m_ReprojectionMaxRetention");
             m_PropSortingMode = serializedObject.FindProperty("m_SortingMode");
+            m_PropUse16BitGpuSort = serializedObject.FindProperty("m_Use16BitGpuSort");
+            m_PropAdaptiveGpuSort = serializedObject.FindProperty("m_AdaptiveGpuSort");
+            m_PropSortPosThreshold = serializedObject.FindProperty("m_SortPositionThreshold");
+            m_PropSortAngleThreshold = serializedObject.FindProperty("m_SortAngleThreshold");
+            m_PropMinSortInterval = serializedObject.FindProperty("m_MinSortFrameInterval");
             m_PropOctreeCullInStochastic = serializedObject.FindProperty("m_OctreeCullInStochastic");
             m_PropOctreeMaxDepth = serializedObject.FindProperty("m_OctreeMaxDepth");
             m_PropOctreeMaxSplatsPerLeaf = serializedObject.FindProperty("m_OctreeMaxSplatsPerLeaf");
@@ -46,11 +58,43 @@ namespace GaussianSplatting.Editor
             serializedObject.Update();
             using (new EditorGUI.DisabledScope(true))
                 EditorGUILayout.PropertyField(m_PropScript);
+
             EditorGUILayout.PropertyField(m_PropTransparency);
             if (!m_PropTransparency.hasMultipleDifferentValues && m_PropTransparency.intValue == (int)TransparencyMode.Stochastic)
+            {
                 EditorGUILayout.PropertyField(m_PropTemporalFilter);
+                if (!m_PropTemporalFilter.hasMultipleDifferentValues &&
+                    m_PropTemporalFilter.intValue == (int)StochasticTemporalFilter.Reprojected)
+                {
+                    EditorGUI.indentLevel++;
+                    EditorGUILayout.PropertyField(m_PropReprojectionMaxRetention, new GUIContent("Motion Max Retention"));
+                    EditorGUI.indentLevel--;
+                }
+            }
 
             EditorGUILayout.PropertyField(m_PropSortingMode);
+            bool showGpuSortSettings =
+                !m_PropTransparency.hasMultipleDifferentValues &&
+                m_PropTransparency.intValue == (int)TransparencyMode.SortedBlended &&
+                !m_PropSortingMode.hasMultipleDifferentValues &&
+                m_PropSortingMode.intValue != (int)SortingMode.OctreeCpuSort;
+
+            if (showGpuSortSettings)
+            {
+                EditorGUI.indentLevel++;
+                EditorGUILayout.PropertyField(m_PropUse16BitGpuSort, new GUIContent("Fast 16-Bit GPU Sort (2x)"));
+                EditorGUILayout.PropertyField(m_PropAdaptiveGpuSort, new GUIContent("Adaptive Camera-Delta Sort"));
+                if (!m_PropAdaptiveGpuSort.hasMultipleDifferentValues && m_PropAdaptiveGpuSort.boolValue)
+                {
+                    EditorGUI.indentLevel++;
+                    EditorGUILayout.PropertyField(m_PropSortPosThreshold, new GUIContent("Pos Threshold (m)"));
+                    EditorGUILayout.PropertyField(m_PropSortAngleThreshold, new GUIContent("Angle Threshold (deg)"));
+                    EditorGUILayout.PropertyField(m_PropMinSortInterval, new GUIContent("Min Frame Interval"));
+                    EditorGUI.indentLevel--;
+                }
+                EditorGUI.indentLevel--;
+            }
+
             if (!m_PropSortingMode.hasMultipleDifferentValues && m_PropSortingMode.intValue == (int)SortingMode.OctreeCpuSort)
             {
                 EditorGUILayout.PropertyField(m_PropOctreeCullInStochastic);

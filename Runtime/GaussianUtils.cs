@@ -54,6 +54,24 @@ namespace GaussianSplatting.Runtime
             return packed;
         }
 
+        // Decode an SPZ v3/v4 smallest-three packed quaternion back to normalized XYZW.
+        public static float4 DecodeSpzSmallest3Rotation(uint packed)
+        {
+            uint index = packed >> 30;
+            uint3 components = new uint3(packed >> 20, packed >> 10, packed) & 1023u;
+            float3 xyz = (float3)(components & 511u) * (0.7071067811865475f / 511.0f);
+            xyz *= new float3(
+                (components.x & 512u) != 0 ? -1f : 1f,
+                (components.y & 512u) != 0 ? -1f : 1f,
+                (components.z & 512u) != 0 ? -1f : 1f);
+            float w = math.sqrt(math.max(0f, 1f - math.dot(xyz, xyz)));
+            float4 q = new float4(xyz, w);
+            if (index == 0) return q.wxyz;
+            if (index == 1) return q.xwyz;
+            if (index == 2) return q.xywz;
+            return q;
+        }
+
         // FP16 range followed by RGB565 coefficients, padded to a whole uint
         public static int GetSHDataSize(int coefficients) => coefficients == 0 ? 0 : ((2 + coefficients * 2 + 3) / 4) * 4;
 

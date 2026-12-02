@@ -38,6 +38,7 @@ namespace GaussianSplatting.Runtime
         private int m_DecompressedOffset;
         private float3 m_Min = new(float.PositiveInfinity), m_Max = new(float.NegativeInfinity);
         private GaussianSplatData m_Data;
+        private readonly GaussianSplatCoordinateSystem m_CoordinateSystem;
         private Thread m_DecompressionThread;
         private volatile bool m_CancelDecompression;
         private Exception m_DecompressionError;
@@ -46,8 +47,9 @@ namespace GaussianSplatting.Runtime
         public GaussianSplatCameras.CameraInfo[] cameras { get; private set; } = Array.Empty<GaussianSplatCameras.CameraInfo>();
         public string cameraError { get; private set; }
 
-        public GaussianSplatLoadOperation(string rootFolder, string sourceFile, bool loadCameras = false)
+        public GaussianSplatLoadOperation(string rootFolder, string sourceFile, bool loadCameras = false, GaussianSplatCoordinateSystem coordinateSystem = GaussianSplatCoordinateSystem.Raw)
         {
+            m_CoordinateSystem = coordinateSystem;
             try
             {
                 string path = GaussianSplatReader.ResolvePath(rootFolder, sourceFile);
@@ -66,8 +68,9 @@ namespace GaussianSplatting.Runtime
             catch { Dispose(); throw; }
         }
 
-        public GaussianSplatLoadOperation(byte[] memoryBytes, string optionalCamerasJson = null)
+        public GaussianSplatLoadOperation(byte[] memoryBytes, string optionalCamerasJson = null, GaussianSplatCoordinateSystem coordinateSystem = GaussianSplatCoordinateSystem.Raw)
         {
+            m_CoordinateSystem = coordinateSystem;
             try
             {
                 if (memoryBytes == null || memoryBytes.Length == 0)
@@ -80,8 +83,9 @@ namespace GaussianSplatting.Runtime
             catch { Dispose(); throw; }
         }
 
-        public unsafe GaussianSplatLoadOperation(NativeArray<byte> memoryBytes, string optionalCamerasJson = null)
+        public unsafe GaussianSplatLoadOperation(NativeArray<byte> memoryBytes, string optionalCamerasJson = null, GaussianSplatCoordinateSystem coordinateSystem = GaussianSplatCoordinateSystem.Raw)
         {
+            m_CoordinateSystem = coordinateSystem;
             try
             {
                 if (!memoryBytes.IsCreated || memoryBytes.Length == 0)
@@ -94,8 +98,9 @@ namespace GaussianSplatting.Runtime
             catch { Dispose(); throw; }
         }
 
-        public GaussianSplatLoadOperation(Stream stream, string optionalCamerasJson = null)
+        public GaussianSplatLoadOperation(Stream stream, string optionalCamerasJson = null, GaussianSplatCoordinateSystem coordinateSystem = GaussianSplatCoordinateSystem.Raw)
         {
+            m_CoordinateSystem = coordinateSystem;
             try
             {
                 m_Stream = stream ?? throw new ArgumentNullException(nameof(stream));
@@ -342,6 +347,7 @@ namespace GaussianSplatting.Runtime
                 input = m_Input, plyPropOffsets = m_Ply.properties, stride = m_Ply.stride,
                 count = m_BatchLength, outputStart = m_Start, shCoefficients = m_Data.shCoefficients,
                 spzVersion = m_Spz.version, spzTotalCount = m_Data.count, spzFractionalBits = m_Spz.fractionalBits,
+                coordinateSystem = m_CoordinateSystem,
                 positions = m_Data.positions, geometry = m_Data.geometry, colors = m_Data.colors, sh = m_Data.sh, results = m_Results
             };
             m_Job = job.Schedule(batches, 1, dependency);
